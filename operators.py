@@ -29,6 +29,7 @@ from .core import (
     _join_shapes_layer_to_shell_layer,
     _layer_entry_missing,
     _make_selectable,
+    _mirror_shape_key_on_x,
     _multires_highest_level,
     _mute_non_multires_modifiers,
     _mute_shape_keys,
@@ -1036,6 +1037,109 @@ class SCULPTLAYERS_OT_apply_layer(Operator):
         self.report(
             {'INFO'},
             f"Applied '{layer.name}' (strength {strength:.2f}) via shape key → Shell Layer → Base"
+        )
+        return {'FINISHED'}
+
+
+
+class SCULPTLAYERS_OT_flip_layer(Operator):
+    """Flip (mirror X) this layer's shape key on Shell Layer, then reshape Base.
+
+    Does *not* re-transfer from the sculpt layer mesh, so each click flips again
+    (toggle). Creates the shape key once if it is missing.
+    """
+    bl_idname = "sculptlayers.flip_layer"
+    bl_label = "Flip This Layer"
+    bl_description = "Mirror the active layer shape key on Shell Layer (again each click), then apply to Base"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        base_obj, settings = get_settings_for_context(context)
+        if settings is None:
+            self.report({'ERROR'}, "No Base for this mesh. Select it and click Set as Base.")
+            return {'CANCELLED'}
+        rebuild_shell_layer_if_needed(context)
+
+        base_item = find_item_by_flag(settings, is_base=True)
+        layer0_item = find_item_by_flag(settings, is_shell_layer=True)
+
+        if not base_item or not base_item.object:
+            self.report({'ERROR'}, "No Base. Use 'Set as Base' first.")
+            return {'CANCELLED'}
+        if not layer0_item or not layer0_item.object:
+            self.report({'ERROR'}, "Shell Layer missing. Add a sculpt layer first.")
+            return {'CANCELLED'}
+
+        base = base_item.object
+        layer0 = layer0_item.object
+        base_multires = get_multires(base)
+        if not base_multires:
+            self.report({'ERROR'}, "Base has no Multiresolution modifier")
+            return {'CANCELLED'}
+
+        idx = settings.active_index
+        if idx < 0 or idx >= len(settings.layers):
+            self.report({'ERROR'}, "No layer selected in the list")
+            return {'CANCELLED'}
+
+        layer_item = settings.layers[idx]
+        if (
+            layer_item.is_base
+            or layer_item.is_shell_layer
+            or getattr(layer_item, "is_layer00", False)
+        ):
+            self.report({'WARNING'}, "Select a sculpt layer in the list first")
+            return {'CANCELLED'}
+        if not layer_item.object:
+            self.report({'ERROR'}, "Layer object is missing")
+            return {'CANCELLED'}
+
+        layer = layer_item.object
+        strength = layer_item.strength
+        sk_name = layer.name
+
+        snap_objs = [base, layer0, layer]
+        for it in settings.layers:
+            if it.object and it.object not in snap_objs:
+                snap_objs.append(it.object)
+        level_snap = _snapshot_multires_levels(snap_objs)
+
+        try:
+            keys = layer0.data.shape_keys
+            has_key = keys is not None and keys.key_blocks.get(sk_name) is not None
+
+            # Create key only if missing — never re-transfer (that undoes prior flips)
+            if not has_key:
+                _join_shapes_layer_to_shell_layer(context, layer, layer0, strength)
+                keys = layer0.data.shape_keys
+                if keys is None or keys.key_blocks.get(sk_name) is None:
+                    raise RuntimeError(
+                        f"Shape key '{sk_name}' missing on Shell Layer after transfer"
+                    )
+
+            # Mirror the sculpted offsets on X (keeps face orientation)
+            sk = layer0.data.shape_keys.key_blocks.get(sk_name)
+            if sk is None:
+                raise RuntimeError(f"Shape key '{sk_name}' not found on Shell Layer")
+            _mirror_shape_key_on_x(base, layer0, sk, settings.base_multires_level)
+
+            sk.slider_min = -5.0
+            sk.slider_max = 5.0
+            sk.value = float(strength)
+
+            # Apply flipped key to Base
+            _reshape_base_from_shell_layer(context, base, layer0, base_multires)
+        except Exception as e:
+            _restore_multires_levels(level_snap)
+            self.report({'ERROR'}, str(e))
+            return {'CANCELLED'}
+
+        _restore_multires_levels(level_snap)
+        _reselect_layer_keep_panel(context, layer, index=idx, settings=settings)
+
+        self.report(
+            {'INFO'},
+            f"Flipped '{layer.name}' on Shell Layer and applied to Base",
         )
         return {'FINISHED'}
 

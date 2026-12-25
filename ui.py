@@ -181,6 +181,7 @@ class SCULPTLAYERS_PT_panel(Panel):
         col.operator("sculptlayers.move_layer_down", icon='TRIA_DOWN', text="")
         col.separator()
         col.operator("sculptlayers.update_list", icon='FILE_REFRESH', text="")
+        col.operator("sculptlayers.flip_layer", icon='ARROW_LEFTRIGHT', text="")
         col.operator("sculptlayers.clear_list", icon='X', text="")
 
         row = box.row(align=True)

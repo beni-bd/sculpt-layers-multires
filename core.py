@@ -3,6 +3,9 @@
 import time
 
 import bpy
+from mathutils import Vector
+from mathutils.bvhtree import BVHTree
+from mathutils.interpolate import poly_3d_calc
 from bpy.app.handlers import persistent
 
 from .constants import (
@@ -2717,6 +2720,51 @@ def _restore_shape_keys(obj, saved):
             kb.value = val
         except Exception:
             pass
+
+def _mirror_shape_key_on_x(base, layer0, sk, target_level):
+    """
+    Mirror a shape key's sculpted offsets across local X.
+
+    Vertices stay on their own side, so face winding / normals are preserved.
+    Each vertex takes the mirrored offset found at its mirrored position on the
+    Basis surface (works on asymmetric topology too).
+    """
+    # Shell Layer is vertices-only: borrow faces from a temporary Base bake
+    mod_snap = _mute_non_multires_modifiers(base)
+    try:
+        topo = _bake_shell_layer_mesh_from_base(base, target_level)
+    finally:
+        _restore_non_multires_modifiers(base, mod_snap)
+    if topo is None:
+        raise RuntimeError("Could not read Base topology for flipping")
+
+    try:
+        if len(topo.vertices) != len(sk.data):
+            raise RuntimeError(
+                "Vertex count mismatch. Do not change Multires subdivision levels after setup."
+            )
+        basis = [p.co.copy() for p in sk.relative_key.data]
+        offsets = [p.co - b for p, b in zip(sk.data, basis)]
+        polys = [tuple(p.vertices) for p in topo.polygons]
+        tree = BVHTree.FromPolygons(basis, polys)
+
+        result = []
+        for co in basis:
+            point, _normal, face, _dist = tree.find_nearest(Vector((-co.x, co.y, co.z)))
+            verts = polys[face]
+            weights = poly_3d_calc([basis[v] for v in verts], point)
+            off = Vector((0.0, 0.0, 0.0))
+            for v, w in zip(verts, weights):
+                off += offsets[v] * w
+            off.x = -off.x
+            result.append(co + off)
+
+        for point, co in zip(sk.data, result):
+            point.co = co
+        layer0.data.update()
+    finally:
+        bpy.data.meshes.remove(topo)
+
 
 def _reshape_base_from_shell_layer(context, base, layer0, multires_mod):
     """
